@@ -6,7 +6,7 @@ MBA 멘토링 문서 → 정적 HTML 사이트 빌드 스크립트
 - 모바일 친화, 다크/라이트 자동, 각 페이지에 '빌드 일시(KST)' 표기
 재실행: python3 build_site.py   (문서 수정 후 다시 돌리면 사이트 갱신)
 """
-import os, re, html, datetime
+import os, re, html, json, hashlib, datetime
 from pathlib import Path
 import markdown
 try:
@@ -19,6 +19,25 @@ BUILD_TS = NOW.strftime("%Y-%m-%d %H:%M") + " KST"
 ROOT = Path(__file__).resolve().parent
 DOCS = ROOT / "docs"
 SITE_TITLE = "MBA · Jay Kim 멘토링 아카이브"
+
+# '새 배포' 표시용 매니페스트(레포에 커밋해 배포 간 상태 유지).
+# 구조: {"last_build": "...", "pages": {"<href>": "<원본 sha1>"}}
+# 매 빌드: 직전 배포 매니페스트와 원본 해시를 비교 → 추가/변경된 페이지에 🆕 표시.
+# 직전에 없던 href 이거나 해시가 달라지면 '이번 배포의 새 글'.
+MANIFEST = ROOT / ".site_manifest.json"
+BUILD_DATE = NOW.strftime("%Y-%m-%d")
+
+
+def load_manifest():
+    try:
+        return json.loads(MANIFEST.read_text(encoding="utf-8")).get("pages", {})
+    except Exception:
+        return {}
+
+
+def src_hash(src: Path) -> str:
+    # 렌더된 HTML(빌드시각 포함)이 아니라 '원본 내용'으로 해시 → 내용이 바뀔 때만 새 글.
+    return hashlib.sha1(src.read_bytes()).hexdigest()
 
 # 변환 대상 폴더(순서 = 사이트 표시 순서)
 SECTIONS = [
@@ -72,6 +91,14 @@ li{margin:3px 0}
 .card .t{font-weight:700;font-size:16px}
 .card .d{color:var(--muted);font-size:12.5px;margin-top:4px}
 .foot{color:var(--muted);font-size:12px;margin-top:40px;text-align:center}
+/* '새 배포' 표시 */
+.badge{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.04em;vertical-align:middle;background:var(--accent2);color:#04150f}
+.card.isnew{border-color:var(--accent2)}
+.newbanner{margin:6px 0 18px;padding:10px 14px;border:1px solid var(--accent2);border-left:4px solid var(--accent2);border-radius:10px;background:color-mix(in srgb,var(--accent2) 12%,var(--card));color:var(--fg);font-size:13.5px}
+.newsec{margin:18px 0 8px;padding:12px 14px;border:1px dashed var(--accent2);border-radius:12px;background:color-mix(in srgb,var(--accent2) 7%,var(--card))}
+.newsec .h{color:var(--accent2);font-weight:800;font-size:13px;letter-spacing:.04em;text-transform:uppercase;margin-bottom:6px}
+.newsec a{display:block;color:var(--fg);text-decoration:none;font-weight:600;font-size:14.5px;padding:4px 0}
+.newsec a:hover{color:var(--accent2)}
 """
 
 PAGE = """<!doctype html><html lang="ko"><head>
@@ -118,23 +145,34 @@ def is_excluded(f: Path) -> bool:
     return "원본" in name or "transcript" in name
 
 
-def convert_md(src: Path, out: Path, home_rel: str):
+def new_banner(is_new: bool) -> str:
+    if not is_new:
+        return ""
+    return (f'<div class="newbanner">🆕 <b>이번 배포({BUILD_DATE})에 새로 추가·변경된 페이지</b>입니다. '
+            f'이전 배포 이후 바뀐 내용이라 따로 읽으시면 됩니다.</div>')
+
+
+def title_badge(is_new: bool) -> str:
+    return ' <span class="badge">NEW</span>' if is_new else ""
+
+
+def convert_md(src: Path, out: Path, home_rel: str, is_new: bool = False):
     text = src.read_text(encoding="utf-8")
     title = first_heading(text, src.stem)
     md = markdown.Markdown(extensions=MD_EXTS)
     body_html = md.convert(text)
     meta = f'<div class="meta">📄 원본: <code>{html.escape(str(src.relative_to(ROOT)))}</code> · 수정 {file_dt(src)} · 빌드 {BUILD_TS}</div>'
-    body = f"<h1>{html.escape(title)}</h1>{meta}{body_html}"
+    body = f"<h1>{html.escape(title)}{title_badge(is_new)}</h1>{meta}{new_banner(is_new)}{body_html}"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(PAGE.format(title=html.escape(title), css=CSS, home=home_rel, body=body, ts=BUILD_TS), encoding="utf-8")
     return title
 
 
-def convert_txt(src: Path, out: Path, home_rel: str):
+def convert_txt(src: Path, out: Path, home_rel: str, is_new: bool = False):
     text = src.read_text(encoding="utf-8", errors="replace")
     title = src.stem
     meta = f'<div class="meta">📄 원본(raw text): <code>{html.escape(str(src.relative_to(ROOT)))}</code> · 수정 {file_dt(src)} · 빌드 {BUILD_TS}</div>'
-    body = f"<h1>{html.escape(title)}</h1>{meta}<pre>{html.escape(text)}</pre>"
+    body = f"<h1>{html.escape(title)}{title_badge(is_new)}</h1>{meta}{new_banner(is_new)}<pre>{html.escape(text)}</pre>"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(PAGE.format(title=html.escape(title), css=CSS, home=home_rel, body=body, ts=BUILD_TS), encoding="utf-8")
     return title
@@ -147,45 +185,77 @@ def main():
     DOCS.mkdir(parents=True, exist_ok=True)
     (DOCS / ".nojekyll").write_text("", encoding="utf-8")
 
+    prev = load_manifest()          # 직전 배포 상태(href -> 원본 해시)
+    manifest = {}                   # 이번 배포 상태(다시 저장)
+    new_pages = []                  # 이번 배포에서 추가·변경된 (title, href)
+
     cards = []
     for entry, label in SECTIONS:
         p = ROOT / entry
         items = []
         if p.is_file() and p.suffix == ".md":
-            out = DOCS / (p.stem + ".html")
-            t = convert_md(p, out, "index.html")
-            items.append((t, out.name, file_dt(p), p))
+            href = p.stem + ".html"
+            h = src_hash(p)
+            is_new = prev.get(href) != h
+            manifest[href] = h
+            out = DOCS / href
+            t = convert_md(p, out, "index.html", is_new)
+            items.append((t, href, file_dt(p), is_new))
+            if is_new:
+                new_pages.append((t, href))
         elif p.is_dir():
             files = sorted([f for f in p.iterdir()
                             if f.suffix in (".md", ".txt") and not is_excluded(f)])
             for f in files:
                 rel = f.relative_to(ROOT)
+                href = str(rel.with_suffix(".html"))
+                h = src_hash(f)
+                is_new = prev.get(href) != h
+                manifest[href] = h
                 out = DOCS / rel.with_suffix(".html")
                 if f.suffix == ".md":
-                    t = convert_md(f, out, "../index.html")
+                    t = convert_md(f, out, "../index.html", is_new)
                 else:
-                    t = convert_txt(f, out, "../index.html")
-                href = str(rel.with_suffix(".html"))
-                items.append((t, href, file_dt(f), f))
+                    t = convert_txt(f, out, "../index.html", is_new)
+                items.append((t, href, file_dt(f), is_new))
+                if is_new:
+                    new_pages.append((t, href))
         if items:
             cards.append((label, items))
+
+    # 첫 빌드(매니페스트 없음)면 전부 'new'로 잡히는 걸 방지: 기준선만 저장하고 표시는 생략.
+    first_run = not prev
+    if first_run:
+        new_pages = []
 
     # index 본문
     parts = [f'<div class="hero"><h1>{html.escape(SITE_TITLE)}</h1>'
              f'<p>Jay Kim 멘토링 준비·기록 아카이브 · 휴대폰에서 보기 좋게 정리됨</p></div>']
+    # '이번 배포의 새 글' 빠른 접근 섹션(있을 때만)
+    if new_pages:
+        parts.append(f'<div class="newsec"><div class="h">🆕 이번 배포({BUILD_DATE})에 새로 추가·변경됨 · {len(new_pages)}건</div>')
+        for title, href in new_pages:
+            parts.append(f'<a href="{html.escape(href)}">→ {html.escape(title)}</a>')
+        parts.append('</div>')
     for label, items in cards:
         parts.append(f'<div class="sec">{html.escape(label)}</div>')
-        for title, href, dt, _ in items:
+        for title, href, dt, is_new in items:
+            cls = "card isnew" if (is_new and not first_run) else "card"
+            badge = title_badge(is_new and not first_run)
             parts.append(
-                f'<a class="card" href="{html.escape(href)}"><div class="t">{html.escape(title)}</div>'
+                f'<a class="{cls}" href="{html.escape(href)}"><div class="t">{html.escape(title)}{badge}</div>'
                 f'<div class="d">수정 {dt}</div></a>')
     parts.append(f'<div class="foot">빌드 {BUILD_TS} · 문서 수정 후 <code>python3 build_site.py</code> 재실행</div>')
     (DOCS / "index.html").write_text(
         INDEX_PAGE.format(title=html.escape(SITE_TITLE), css=CSS, body="".join(parts), ts=BUILD_TS),
         encoding="utf-8")
 
+    MANIFEST.write_text(
+        json.dumps({"last_build": BUILD_TS, "pages": manifest}, ensure_ascii=False, indent=2),
+        encoding="utf-8")
+
     n = sum(len(i) for _, i in cards)
-    print(f"빌드 완료: {n}개 문서 → {DOCS}  (빌드 {BUILD_TS})")
+    print(f"빌드 완료: {n}개 문서 → {DOCS}  (빌드 {BUILD_TS}) · 새 글 {len(new_pages)}건")
 
 
 if __name__ == "__main__":
