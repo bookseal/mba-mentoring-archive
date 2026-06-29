@@ -1,0 +1,6 @@
+.DS_Store
+__pycache__/
+*.pyc
+
+# 공개 repo 제외: 원본 멘토링 transcript (개인정보)
+03_멘토링_기록/2026-06-26_1회차_원본_transcript.txt
